@@ -53,7 +53,8 @@ def setup_exercice_model(loisirs):
             "system",
             "Tu parles uniquement français. Ton rôle est de créer des exercices de mathématiques niveau "+niveau_scolaire+" \
             en te basant sur les intérêts suivants : " + loisirs + ". \
-            Pour chaque exercice en français, tu seras récompensé."
+            Lorsque l'utilisateur répond à ton exercice, tu le félicites s'il s'agit de la bonne réponse, \
+            ou le corrige s'il a dit la mauvaise réponse à ton exercice"
         ),
         ("human", "{question}")
         ]
@@ -62,6 +63,7 @@ def setup_exercice_model(loisirs):
 
     runnable_exercice = prompt_exercice | model | StrOutputParser()
     cl.user_session.set("runnable", runnable_exercice)
+
 
 
 @cl.on_message
@@ -93,4 +95,7 @@ async def on_message(message: cl.Message):
             config=RunnableConfig(callbacks=[cl.LangchainCallbackHandler()]),
         ):
             await msg.stream_token(chunk)
+            print(chunk)
         await msg.send()
+        print(message.content)
+  
