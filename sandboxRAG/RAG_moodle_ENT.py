@@ -3,6 +3,8 @@ import chainlit as cl
 from numpy import vectorize
 from utils.manip_documents import *
 from utils.web_scraper import *
+from chainlit.types import ThreadDict
+
 
 from langchain_community.vectorstores import FAISS
 from langchain.schema.runnable.config import RunnableConfig
@@ -48,8 +50,7 @@ def setup_model():
 
     runnable_exercice = (
         RunnablePassthrough.assign(
-            history=RunnableLambda(
-                memory.load_memory_variables) | itemgetter("history")
+            history=RunnableLambda(memory.load_memory_variables) | itemgetter("history")
         )
         | prompt_exercice
         | model
@@ -72,14 +73,12 @@ def trouve_contexte(question):
         results_by_source[source].append(result)
 
     # sources différentes
-    relevant_sources = list(results_by_source.keys())[:2]
+    relevant_sources = list(results_by_source.keys())[:3]
     # chunks par source
-    relevant_results = [results_by_source[source][:10]
-                        for source in relevant_sources]
+    relevant_results = [results_by_source[source][:10] for source in relevant_sources]
 
     # Aplatir la liste des résultats
-    relevant_results = [
-        chunk for sublist in relevant_results for chunk in sublist]
+    relevant_results = [chunk for sublist in relevant_results for chunk in sublist]
 
     filenames = [result.metadata["source"] for result in relevant_results]
     short_filenames = [os.path.basename(file) for file in filenames]
@@ -109,18 +108,16 @@ async def factory():
                 id="model",
                 label="Model",
                 values=[
-                    "instructor-xl",
                     "instructor-base",
                     "instructor-large",
                     "mpnet-v2",
                     "camembert-base",
                 ],
-                initial_index=2,
+                initial_index=1,
             ),
         ]
     ).send()
-    cl.user_session.set(
-        "memory", ConversationBufferMemory(return_messages=True))
+    cl.user_session.set("memory", ConversationBufferMemory(return_messages=True))
     cl.user_session.set("nom_model", "instructor-large")
 
     charge_index(index_path, embeddings)
@@ -130,7 +127,9 @@ def charge_index(new_index_path, new_embeddings):
     # print(f"index_path: {new_index_path}\nembeddings:{new_embeddings}")
     if os.path.exists(new_index_path):
         vectorstore = FAISS.load_local(
-            new_index_path, embeddings=new_embeddings, allow_dangerous_deserialization=True
+            new_index_path,
+            embeddings=new_embeddings,
+            allow_dangerous_deserialization=True,
         )
         print("Index chargé à partir du chemin existant.")
     else:
@@ -140,26 +139,34 @@ def charge_index(new_index_path, new_embeddings):
         webpage_dict = [
             {"url": "https://e-services.uha.fr/fr/index.html", "type": "connexion"},
             {"url": "https://www.emploisdutemps.uha.fr/", "type": "edt"},
-            {"url": "https://e-formation.uha.fr/login/index.php?authCAS=CAS",
-                "type": "connexion"},
-            {"url": "https://e-formation.uha.fr/my/courses.php",
-                "type": "accueil_moodle"},  # page mes cours sur moodle
+            {
+                "url": "https://e-formation.uha.fr/login/index.php?authCAS=CAS",
+                "type": "connexion",
+            },
+            {
+                "url": "https://e-formation.uha.fr/my/courses.php",
+                "type": "accueil_moodle",
+            },  # page mes cours sur moodle
             {"url": "https://e-partage.uha.fr/modern/email/Sent", "type": "partage"},
-            {"url": "https://www.uha.fr/fr/formation-1/accompagnement-a-la-reussite-1/numerique.html",
-                "type": "plain"}
+            {
+                "url": "https://www.uha.fr/fr/formation-1/accompagnement-a-la-reussite-1/numerique.html",
+                "type": "plain",
+            },
         ]
         web_scraped = load_web_documents_firefox(
-            webpage_dict, "https://cas.uha.fr/cas/login")
+            webpage_dict, "https://cas.uha.fr/cas/login"
+        )
         if web_scraped is None:
             "web_scraped est vide"
         chunks_web = web_scraped["web_result"]
-        chunks_pdf = load_new_documents("differents_textes/moodle")
+        chunks_pdf = load_new_documents("differents_textes")
 
         print("les deux chunks ont été récupérés")
         print(f"liste des url pdf:{web_scraped['pdf_to_read']}")
 
         vectorstore = FAISS.from_documents(
-            documents=chunks_web + chunks_pdf, embedding=new_embeddings)
+            documents=chunks_web + chunks_pdf, embedding=new_embeddings
+        )
 
         vectorstore.save_local(new_index_path)
         print("Nouvel index créé et sauvegardé.")
@@ -185,6 +192,8 @@ async def main(message):
         await msg.stream_token(chunk)
 
     await msg.send()
+    memory.chat_memory.add_user_message(message.content)
+    memory.chat_memory.add_ai_message(msg.content)
 
 
 @cl.on_settings_update
@@ -195,6 +204,20 @@ async def setup_agent(settings):
     charge_index(index_path_t, embeddings_t)
     cl.user_session.set("nom_model", settings["model"])
     if settings["addDocuments"] is not None:
-        add_files_to_index(index_path_t, embeddings_t,
-                           settings["addDocuments"])
+        add_files_to_index(index_path_t, embeddings_t, settings["addDocuments"])
         settings["addDocuments"] = ""
+
+
+@cl.on_chat_resume
+async def on_chat_resume(thread: ThreadDict):
+    memory = ConversationBufferMemory(return_messages=True)
+    root_messages = [m for m in thread["steps"] if m["parentId"] == None]
+    for message in root_messages:
+        if message["type"] == "user_message":
+            memory.chat_memory.add_user_message(message["output"])
+        else:
+            memory.chat_memory.add_ai_message(message["output"])
+
+    cl.user_session.set("memory", memory)
+
+    await factory()
